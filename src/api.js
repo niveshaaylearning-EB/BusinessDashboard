@@ -91,7 +91,9 @@ export const api = {
   assistantAsk:     (question, history)     => request('POST', '/assistant/ask', { question, history }, 150000),
 
   // ── Data ──────────────────────────────────────────────────────────────────
-  uploadData:       (rows, fileName)        => request('POST', '/data/upload',             { rows, file_name: fileName }, 30000),
+  // The whole dataset (~260MB) goes up in one request — over an office
+  // connection to the live server that takes minutes, not seconds
+  uploadData:       (rows, fileName)        => request('POST', '/data/upload',             { rows, file_name: fileName }, 900000),
   // Large datasets take a while server-side (gzip-compressing a 200MB+ JSON
   // response is CPU-bound and can take 10+ seconds on its own, well before any
   // bytes reach the browser) — the default 5s timeout was aborting this before
