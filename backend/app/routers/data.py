@@ -1,7 +1,9 @@
+import asyncio
 import gzip
+import threading
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
-from app.database import get_db
+from app.database import get_db, SessionLocal
 from app.models import User, UploadSession, UploadData, AuditLog
 from app.schemas import UploadRequest, DataResponse
 from app.auth import get_current_user, require_role
@@ -28,6 +30,34 @@ def _build_compressed_response(session, rows) -> bytes:
     )
     body = payload.model_dump_json().encode("utf-8")
     return gzip.compress(body, compresslevel=9)
+
+
+# With the database on AWS, fetching the ~260MB dataset takes a minute or more,
+# longer than the dashboard waits. The app warms this cache in the background
+# at startup (main.py); the lock makes a request that arrives meanwhile wait for
+# that load instead of starting a second download of its own.
+_latest_lock = threading.Lock()
+
+
+def fill_latest_cache(session_id: str):
+    """Load an upload's rows into _latest_cache unless already cached. Returns
+    (session, rows) when it had to load them, else None. Blocking — call from
+    a worker thread."""
+    with _latest_lock:
+        if _latest_cache["session_id"] == session_id and _latest_cache["compressed"] is not None:
+            return None
+        db = SessionLocal()
+        try:
+            session = db.query(UploadSession).filter(UploadSession.id == session_id).first()
+            if session is None:
+                return None
+            data_rec = db.query(UploadData).filter(UploadData.session_id == session_id).first()
+            rows = data_rec.rows_json if data_rec else []
+            _latest_cache["session_id"] = session_id
+            _latest_cache["compressed"] = _build_compressed_response(session, rows)
+            return session, rows
+        finally:
+            db.close()
 
 
 @router.post("/upload")
@@ -104,11 +134,9 @@ async def get_latest_data(
 
     if _latest_cache["session_id"] != str(session.id) or _latest_cache["compressed"] is None:
         # Cache miss (e.g. process just restarted) — compute once and cache it
-        # for every subsequent request until the next upload replaces it.
-        data_rec = db.query(UploadData).filter(UploadData.session_id == session.id).first()
-        rows = data_rec.rows_json if data_rec else []
-        _latest_cache["session_id"] = str(session.id)
-        _latest_cache["compressed"] = _build_compressed_response(session, rows)
+        # for every subsequent request until the next upload replaces it. Off
+        # the event loop, so other requests (login etc.) aren't stalled meanwhile.
+        await asyncio.to_thread(fill_latest_cache, str(session.id))
 
     return Response(
         content=_latest_cache["compressed"],

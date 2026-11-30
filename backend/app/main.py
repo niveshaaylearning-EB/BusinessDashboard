@@ -5,6 +5,8 @@ from fastapi.responses import JSONResponse
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.errors import RateLimitExceeded
 
+import threading
+
 from sqlalchemy import inspect, text
 
 from app.config import settings
@@ -30,6 +32,41 @@ for _col, _type in _NEW_USER_COLUMNS.items():
                 _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_col} {_type}"))
         except Exception:
             pass  # another worker added it first
+
+
+# ─── Warm the in-memory dataset caches ─────────────────────────────────────────
+# Fetching the current dataset from the database can take a minute or more
+# (~260MB from AWS), longer than the dashboard waits. Do it once, in the
+# background, as soon as the app starts — the dashboard's /data/latest and the
+# assistant then answer from memory instead of the first visitor timing out.
+def _warm_caches():
+    import logging
+    from app import assistant_data
+    from app.database import SessionLocal
+    from app.models import UploadSession
+    from app.routers.data import fill_latest_cache
+    try:
+        db = SessionLocal()
+        try:
+            session = (db.query(UploadSession).filter(UploadSession.is_active == True)
+                       .order_by(UploadSession.uploaded_at.desc()).first())
+        finally:
+            db.close()
+        if session is None:
+            return
+        loaded = fill_latest_cache(str(session.id))
+        if loaded:
+            s, rows = loaded
+            with assistant_data._lock:
+                if assistant_data._cache["session_id"] != str(s.id):
+                    assistant_data._cache["dataset"] = assistant_data.Dataset(rows, s.file_name, s.uploaded_at)
+                    assistant_data._cache["session_id"] = str(s.id)
+        logging.getLogger("uvicorn.error").info("Dataset caches warmed")
+    except Exception:
+        logging.getLogger("uvicorn.error").exception("Warming dataset caches failed (pages will load it on demand)")
+
+
+threading.Thread(target=_warm_caches, name="warm-caches", daemon=True).start()
 
 # ─── App ──────────────────────────────────────────────────────────────────────
 app = FastAPI(
@@ -76,7 +113,7 @@ async def add_security_headers(request: Request, call_next):
         "style-src 'self' 'unsafe-inline'; "    # Inline styles used by Recharts/UI
         "img-src 'self' data:; "
         "font-src 'self'; "
-        "connect-src 'self' http://localhost:8001 https://localhost:8001; "
+        "connect-src 'self' http://localhost:8020 https://localhost:8020; "
         "frame-ancestors 'none';"
     )
     return response
@@ -88,7 +125,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
-    # Allow localhost/127.0.0.1 on any port (Vite bumps ports when 5173 is taken) and
+    # Allow localhost/127.0.0.1 on any port (the dev server is on 5190) and
     # any device on the same local WiFi network (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
     allow_origin_regex=r"http://(localhost|127\.0\.0\.1|(192\.168|10\.\d+|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+):\d+",
     allow_credentials=True,
