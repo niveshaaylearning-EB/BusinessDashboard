@@ -5,7 +5,10 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: true,
-    port: 5173,
+    // 5173/8000/8001 belong to the PF Performance apps on the same PC; fail
+    // loudly instead of silently moving to whatever port is free.
+    port: 5190,
+    strictPort: true,
     open: true,
   },
   build: {

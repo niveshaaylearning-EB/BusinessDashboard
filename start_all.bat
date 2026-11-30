@@ -9,18 +9,18 @@ echo  ============================================================
 echo.
 
 REM ── Backend: start silently in background, logs go to backend.log ─────────────
-echo  [1/2] Starting backend on port 8001...
+echo  [1/2] Starting backend on port 8020...
 pushd backend
-start /b cmd /c "call venv\Scripts\activate.bat && uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload > ..\backend.log 2>&1"
+start /b cmd /c "call venv\Scripts\activate.bat && uvicorn app.main:app --host 0.0.0.0 --port 8020 --reload > ..\backend.log 2>&1"
 popd
 
 timeout /t 3 /nobreak >nul
 
 REM ── Frontend ──────────────────────────────────────────────────────────────────
-echo  [2/2] Starting frontend on port 5173...
+echo  [2/2] Starting frontend on port 5190...
 echo.
 echo  -----------------------------------------------
-echo   Open   ^>  http://localhost:5173
+echo   Open   ^>  http://localhost:5190
 echo   Logs   ^>  backend.log  (backend output here)
 echo  -----------------------------------------------
 echo.

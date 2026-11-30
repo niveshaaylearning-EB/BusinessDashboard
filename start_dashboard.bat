@@ -24,8 +24,8 @@ echo.
 echo  ============================================================
 echo   Access the dashboard at:
 echo.
-echo     This machine : http://localhost:5173
-echo     Same WiFi    : http://%LOCAL_IP%:5173
+echo     This machine : http://localhost:5190
+echo     Same WiFi    : http://%LOCAL_IP%:5190
 echo  ============================================================
 echo.
 echo  Share the WiFi address with anyone on the same network.

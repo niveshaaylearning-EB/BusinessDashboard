@@ -6,7 +6,7 @@ class Settings(BaseSettings):
     database_url: str = ""
     secret_key: str = ""
     access_token_expire_minutes: int = 480
-    allowed_origins: List[str] = ["http://localhost:5173"]
+    allowed_origins: List[str] = ["http://localhost:5190"]
     environment: str = "development"
 
     # Initial admin credentials (only used by setup_db.py)

@@ -5,7 +5,7 @@ const BASE = import.meta.env.VITE_API_URL || (() => {
   if (import.meta.env.DEV) {
     const h = window.location.hostname;
     const isLocal = h === 'localhost' || h === '127.0.0.1';
-    return isLocal ? 'http://localhost:8001' : `${window.location.protocol}//${h}:8001`;
+    return isLocal ? 'http://localhost:8020' : `${window.location.protocol}//${h}:8020`;
   }
   // Production build (served by the nginx container from this repo's Dockerfile):
   // nginx.conf reverse-proxies /api/* to the backend container over Docker's

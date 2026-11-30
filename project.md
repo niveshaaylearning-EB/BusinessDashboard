@@ -18,12 +18,12 @@ Bloomberg Terminal dark — `#040914` void, `#00d4ff` cyan, `#fbbf24` gold. CSS 
 
 **Step 1 — Start backend (required first)**
 ```
-backend\start_backend.bat   ← starts FastAPI on http://localhost:8001
+backend\start_backend.bat   ← starts FastAPI on http://localhost:8020
 ```
 
 **Step 2 — Start frontend**
 ```
-start_dashboard.bat         ← starts Vite on http://localhost:5173
+start_dashboard.bat         ← starts Vite on http://localhost:5190
 ```
 
 Or: `npm run dev` inside `Analyser/`.
