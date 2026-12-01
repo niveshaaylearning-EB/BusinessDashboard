@@ -216,24 +216,89 @@ export function getRowKey(row) {
   return `${bk}|||${cycle}`;
 }
 
+// ─── DATES AS YYYY-MM-DD ──────────────────────────────────────────────────────
+// .xlsx exports carry dates as YYYY-MM-DD, but .csv exports (and rows kept from
+// them by the merge below) carry M/D/YY — month first, verified against the
+// same rows in an .xlsx export (201,675 of 201,676 matched). Mixing the two
+// made parts of the app (e.g. the assistant) skip the M/D/YY rows, so every
+// upload stores YYYY-MM-DD only.
+const DATE_COLUMNS = [
+  'Subscription Start Date', 'Cycle End Date', 'First Subscription Date', 'Invested Date',
+  'Exit Date', 'DOB', 'Grace Period End Date', 'Last Requested Access Date',
+];
+const MDY_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/;
+
+function toIsoDate(v) {
+  if (typeof v !== 'string') return v;
+  const m = MDY_DATE.exec(v.trim());
+  if (!m) return v;
+  const mm = Number(m[1]), dd = Number(m[2]);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return v;
+  let y = Number(m[3]);
+  // Two-digit years: up to next year → 20xx, otherwise 19xx (birth dates)
+  if (m[3].length === 2) y += y > (new Date().getFullYear() % 100) + 1 ? 1900 : 2000;
+  return `${y}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+}
+
+export function normalizeDates(rows) {
+  return rows.map(r => {
+    let out = null;
+    for (const col of DATE_COLUMNS) {
+      const v = r[col];
+      const iso = toIsoDate(v);
+      if (iso !== v) { out = out || { ...r }; out[col] = iso; }
+    }
+    return out || r;
+  });
+}
+
+// A subscription's identities: Email+Scid, and PAN+Smallcase (so a subscription
+// whose email or scid changed between exports is still recognised).
+function subscriptionKeys(row) {
+  const email = String(row['Email'] || '').trim().toLowerCase();
+  const scid  = String(row['Scid']  || '').trim();
+  const pan   = String(row['PAN']   || '').trim().toUpperCase();
+  const sc    = String(row['Smallcase Name'] || '').trim();
+  const keys = [];
+  if (email && scid) keys.push(`E|||${email}|||${scid}`);
+  if (pan && sc) keys.push(`P|||${pan}|||${sc}`);
+  return keys;
+}
+
 // ─── MERGE A NEW UPLOAD WITH THE EXISTING DATASET ─────────────────────────────
 // A re-upload is often a partial/latest-only export, not the full history —
 // naively replacing oldRawData with newRawData would silently delete every
 // subscription row missing from the new file. Instead: normalize both sides,
 // keep every new-upload row as-is (it wins on overlap — it's the freshest
-// data for that subscription cycle), and append any old row whose identity
-// key doesn't appear anywhere in the new upload, so it never gets lost.
+// data for that subscription cycle), and append the old rows it doesn't have,
+// so history never gets lost.
+//
+// One exception: for a subscription the new file does contain, old cycles
+// AFTER the new file's latest cycle for it are dropped. The source removes a
+// cycle when, e.g., a renewal in grace period lapses (the subscription then
+// ends UNSUBSCRIBED on its previous cycle); keeping the removed cycle made it
+// look like the latest one — still active. (27-11 → 30-11: 182 such renewals
+// that never went through, plus REQUESTED_ACCESS placeholders the source dropped.)
 export function mergeUploadedData(oldRawData, newRawData) {
-  if (!oldRawData?.length) return newRawData;
   if (!newRawData?.length) return oldRawData;
-
-  const oldNorm = normalizeData(oldRawData);
-  const newNorm = normalizeData(newRawData);
+  const newNorm = normalizeDates(normalizeData(newRawData));
+  if (!oldRawData?.length) return newNorm;
+  const oldNorm = normalizeDates(normalizeData(oldRawData));
 
   const newKeys = new Set(newNorm.map(getRowKey));
-  const missingFromNew = oldNorm.filter(r => !newKeys.has(getRowKey(r)));
+  const latestNewCycle = new Map();
+  for (const r of newNorm) {
+    const cycle = Number(r['Cycle Number']) || 0;
+    for (const k of subscriptionKeys(r)) latestNewCycle.set(k, Math.max(latestNewCycle.get(k) ?? -1, cycle));
+  }
 
-  return [...newNorm, ...missingFromNew];
+  const kept = oldNorm.filter(r => {
+    if (newKeys.has(getRowKey(r))) return false;                 // new file has this cycle
+    const latest = Math.max(-1, ...subscriptionKeys(r).map(k => latestNewCycle.get(k) ?? -1));
+    return !(latest >= 0 && (Number(r['Cycle Number']) || 0) > latest);  // cycle removed at source
+  });
+
+  return [...newNorm, ...kept];
 }
 
 // ─── BUILD CURRENT SUBSCRIPTION MASTER ───────────────────────────────────────
