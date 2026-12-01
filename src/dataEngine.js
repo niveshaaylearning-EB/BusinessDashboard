@@ -65,6 +65,26 @@ const ACTIVE_STATUSES = new Set([
 export const isActive = (r) => ACTIVE_STATUSES.has(String(r['Latest Subscription Status'] || '').toUpperCase());
 export const isExited = (r) => String(r['Cycle Level Status'] || '').trim().toUpperCase() === 'UNSUBSCRIBED';
 
+// A cycle is running only while its Cycle Level Status is SUBSCRIBED, GRACE
+// PERIOD or SUBSCRIBED_USER_CANCELLED. Any other status means it's over:
+// RENEWED = ended and rolled into the next cycle, UNSUBSCRIBED = ended and the
+// client left. (Only UNSUBSCRIBED counts as an exit — see isExited.)
+const RENEWAL_GRACE_MS = 15 * 86400000;
+export const isOngoingCycle = (r) => ACTIVE_STATUSES.has(String(r['Cycle Level Status'] || '').trim().toUpperCase());
+
+// Until when (ms) a cycle counts as active: Infinity while it's running,
+// otherwise its Cycle End Date. A RENEWED cycle is stretched over the 15-day
+// renewal grace window so the client doesn't blink out between the old
+// cycle's end and the renewal's start. An ended cycle with no end date never
+// counts as active.
+export function cycleActiveUntil(r) {
+  if (isOngoingCycle(r)) return Infinity;
+  const end = parseExcelDate(r['Cycle End Date']);
+  if (!end) return -Infinity;
+  const renewed = String(r['Cycle Level Status'] || '').trim().toUpperCase() === 'RENEWED';
+  return end.getTime() + (renewed ? RENEWAL_GRACE_MS : 0);
+}
+
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 export function parseExcelDate(val) {
   if (!val && val !== 0) return null;
@@ -612,11 +632,8 @@ export function getMonthlyMovement(rawData) {
     const s = parseExcelDate(r['Subscription Start Date']);
     if (!s) continue;
     const sT = s.getTime();
-    const cycleStatus = String(r['Cycle Level Status'] || '').trim().toUpperCase();
-    const exitDate = cycleStatus === 'UNSUBSCRIBED' ? parseExcelDate(r['Cycle End Date']) : null;
-    const endT = exitDate ? exitDate.getTime() : Infinity;
     if (!subIntervals.has(bk)) subIntervals.set(bk, []);
-    subIntervals.get(bk).push({ start: sT, end: endT });
+    subIntervals.get(bk).push({ start: sT, end: cycleActiveUntil(r) });
     if (!subEarliestStart.has(bk) || sT < subEarliestStart.get(bk)) subEarliestStart.set(bk, sT);
   }
 
@@ -1067,11 +1084,8 @@ export function getUniqueFlowCounts(rawData, from, to) {
     if (!pan) continue;
     const startD = parseExcelDate(r['Subscription Start Date']);
     if (!startD) continue;
-    const cycleStatus = String(r['Cycle Level Status'] || '').trim().toUpperCase();
-    const exitD = cycleStatus === 'UNSUBSCRIBED' ? parseExcelDate(r['Cycle End Date']) : null;
-    const endT = exitD ? exitD.getTime() : Infinity;
     if (!panIntervalsF.has(pan)) panIntervalsF.set(pan, []);
-    panIntervalsF.get(pan).push({ start: startD.getTime(), end: endT });
+    panIntervalsF.get(pan).push({ start: startD.getTime(), end: cycleActiveUntil(r) });
   }
 
   const newPANs  = new Set();
@@ -1423,11 +1437,8 @@ export function getUnsubscriberAnalysis(rawData, filters) {
     if (!bk || bk === '|||') continue;
     const startD = parseExcelDate(r['Subscription Start Date']);
     if (!startD) continue;
-    const cycleStatus = String(r['Cycle Level Status'] || '').trim().toUpperCase();
-    const exitD = cycleStatus === 'UNSUBSCRIBED' ? parseExcelDate(r['Cycle End Date']) : null;
-    const endT = exitD ? exitD.getTime() : Infinity;
     if (!bkIntervals.has(bk)) bkIntervals.set(bk, []);
-    bkIntervals.get(bk).push({ start: startD.getTime(), end: endT });
+    bkIntervals.get(bk).push({ start: startD.getTime(), end: cycleActiveUntil(r) });
   }
 
   // Pre-pass B: build best known P&L per subscriber-product key from ALL rows.
@@ -1852,7 +1863,8 @@ export function getAUMSummaryTimeline(rawData, filters) {
 
     rows.push({
       startT:    startD.getTime(),
-      cycleEndT: cycleEndD ? cycleEndD.getTime() : Infinity,
+      cycleEndT: cycleEndD ? cycleEndD.getTime() : Infinity,   // UNSUBSCRIBED end — for completed cycles
+      activeUntilT: cycleActiveUntil(r),                       // for active-at-month-end
       isUnsub,
       subKey,
       cycleKey,
@@ -1908,13 +1920,21 @@ export function getAUMSummaryTimeline(rawData, filters) {
       completedIdx++;
     }
 
-    // Active at month end: deduplicate by subKey, keep highest cycle
-    const activeMap = new Map();
+    // Active at month end: each subscription's LATEST cycle started by month
+    // end decides, and it counts only until cycleActiveUntil (running cycles
+    // forever; RENEWED/UNSUBSCRIBED/other ended cycles until their end date).
+    // Judging every cycle separately kept anyone who renewed once and later
+    // left counted as active (and their Networth in AUM) forever.
+    const latestBySub = new Map();
     for (let i = 0; i < rowIdx; i++) {
       const row = rows[i];
-      if (row.isUnsub && row.cycleEndT <= mEndT) continue; // already exited
-      const ex = activeMap.get(row.subKey);
-      if (!ex || row.cycle > ex.cycle) activeMap.set(row.subKey, row);
+      const ex = latestBySub.get(row.subKey);
+      if (!ex || row.cycle > ex.cycle) latestBySub.set(row.subKey, row);
+    }
+    const activeMap = new Map();
+    for (const [subKey, row] of latestBySub) {
+      if (row.activeUntilT <= mEndT) continue; // ended by month end
+      activeMap.set(subKey, row);
     }
 
     let totalAUM = 0;
