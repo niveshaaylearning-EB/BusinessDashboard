@@ -15,10 +15,14 @@ class Settings(BaseSettings):
     admin_name: str = "Administrator"
     admin_email: str = "admin@niveshaay.com"
 
-    # Email (Brevo API)
+    # Email sign-in codes: Zoho CPaaS / ZeptoMail first (same Zoho account as the
+    # distributor app), Brevo only as a backup if Zoho fails and its key is set.
+    zoho_mail_api_key: str = ""         # "Zoho-enczapikey ..." send-mail token
+    zoho_mail_agent_alias: str = ""     # for reference; the send API doesn't need it
+    zoho_mail_api_urls: str = "https://cpaas.zoho.in/v1.1/email,https://api.zeptomail.in/v1.1/email"
     brevo_api_key: str = ""
     from_email: str = "communication@niveshaay.com"
-    from_name: str = "NIA Antigravity"
+    from_name: str = "Equity Business Dashboard"
 
     # WhatsApp OTP (DoubleTick) — same account, sender number and approved
     # Authentication template as the PF Performance dashboard. Leave the API key
