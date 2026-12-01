@@ -11,6 +11,7 @@ from app.auth import get_current_user, require_role
 router = APIRouter()
 
 UPLOAD_ROLES = ["admin", "operations", "editor"]
+KEEP_UPLOADS = 2   # uploads whose full dataset copy is kept (see upload_data)
 
 # In-memory cache of the gzip-compressed /latest response body, keyed by the
 # active session id. Gzip-compressing a 200MB+ dataset is CPU-bound and takes
@@ -95,6 +96,16 @@ async def upload_data(
     ))
     db.commit()
     db.refresh(session)
+
+    # Keep the stored dataset only for the latest KEEP_UPLOADS uploads. Each
+    # upload holds a full copy (~260MB), and since uploads are merged on the
+    # client the newest copy already contains every row; older copies only
+    # filled up the (shared) database. The small upload_sessions records stay,
+    # so the upload history (dates, file names, row counts) is kept.
+    keep_ids = [s.id for s in db.query(UploadSession.id)
+                .order_by(UploadSession.uploaded_at.desc()).limit(KEEP_UPLOADS)]
+    db.query(UploadData).filter(UploadData.session_id.notin_(keep_ids)).delete(synchronize_session=False)
+    db.commit()
 
     # Pay the gzip-compression cost once, now, while the uploader already
     # expects some processing time — not on every dashboard load afterward.
